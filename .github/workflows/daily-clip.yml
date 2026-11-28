@@ -1,0 +1,104 @@
+name: Kick Highlight Clipper
+
+on:
+  # NOTE: the daily `schedule:` trigger was REMOVED on purpose. This project
+  # now runs on a VPS via cron (see README.md / deploy.sh / SETUP.md), which
+  # avoids GitHub Actions billing limits — the thing that was making every
+  # scheduled run fail with "the job was not started because recent account
+  # payments have failed or your spending limit needs to be increased."
+  #
+  # This workflow is kept ONLY as a manual fallback you can trigger by hand
+  # from the Actions tab. To go back to GitHub-hosted daily runs, (1) fix the
+  # repo's Actions billing OR make the repo public for free minutes, then
+  # (2) re-add a `schedule:` block here, e.g.:
+  #     schedule:
+  #       - cron: '0 4 * * *'   # 06:00 Europe/Skopje in summer (UTC+2)
+  workflow_dispatch: {}   # trigger manually from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install ffmpeg (usually preinstalled, but don't rely on it)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install rclone
+        run: curl https://rclone.org/install.sh | sudo bash
+
+      - name: Write rclone config from secret
+        run: |
+          mkdir -p ~/.config/rclone
+          cat > ~/.config/rclone/rclone.conf <<'EOF'
+          ${{ secrets.RCLONE_CONF }}
+          EOF
+      - name: Cache faster-whisper tiny model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: faster-whisper-tiny-v1
+
+      - name: Show runner specs
+        run: |
+          echo "--- nproc ---"
+          nproc
+          echo "--- free -h ---"
+          free -h
+          echo "--- df -h ---"
+          df -h /home/runner
+
+      - name: Run clipper
+        env:
+          RCLONE_REMOTE: gdrive:KickClips
+          NUM_CLIPS: '10'
+          CLIP_SECONDS: '40'
+          WORK_DIR: ${{ github.workspace }}/work
+          OUTPUT_BASE: ${{ github.workspace }}/clips
+          STATE_FILE: ${{ github.workspace }}/state.json
+          LOG_FILE: ${{ github.workspace }}/run.log
+        run: |
+          # Background memory/disk monitor so we can diagnose OOM-style
+          # runner kills ("lost communication with the server") that never
+          # surface as a catchable Python exception. Logs every 5s.
+          (
+            while true; do
+              echo "--- $(date -u +%H:%M:%S) ---"
+              free -h | awk 'NR==1||NR==2'
+              sleep 5
+            done
+          ) > ${{ github.workspace }}/memory-monitor.log 2>&1 &
+          MONITOR_PID=$!
+
+          python3 main.py
+          EXIT_CODE=$?
+
+          kill $MONITOR_PID 2>/dev/null || true
+          exit $EXIT_CODE
+
+      - name: Upload run log (for debugging, even on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-log
+          path: ${{ github.workspace }}/run.log
+          retention-days: 7
+
+      - name: Upload memory monitor log (for debugging, even on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-monitor-log
+          path: ${{ github.workspace }}/memory-monitor.log
+          retention-days: 7

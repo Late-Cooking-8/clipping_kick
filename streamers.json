@@ -1,0 +1,22 @@
+{
+  "defaults": {
+    "num_clips": 10,
+    "clip_seconds": 40,
+    "max_height": 480,
+    "max_stream_minutes": 180,
+    "num_laugh_clips": 2,
+    "snap_boundaries": true,
+    "tiktok_drafts": 5,
+    "frame_overlay_path": "assets/overlay_rgba_fixed.png",
+    "language": "mk"
+  },
+
+  "streamers": [
+    {
+      "channel": "ritkomdfk",
+      "enabled": true,
+      "tiktok_token_file": "tiktok_tokens/ritkomdfk.json",
+      "notes": "primary streamer"
+    }
+  ]
+}

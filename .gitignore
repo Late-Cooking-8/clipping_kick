@@ -1,0 +1,27 @@
+# Secrets — never commit these. .env.example (the template) is fine to commit.
+.env
+
+# TikTok OAuth tokens (per-account). Never commit — these ARE the login.
+tiktok_tokens/
+
+# Local run artifacts
+work/
+clips/
+state.json
+run.log
+cron.log
+*.wav
+*.mp4
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# OS cruft
+.DS_Store
+
+# Local dev scratch / internal task tracking — not for the public repo
+Claude outputs/
+.claude/
