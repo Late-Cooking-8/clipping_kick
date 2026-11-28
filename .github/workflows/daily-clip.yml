@@ -3,7 +3,12 @@ name: Kick Highlight Clipper
 on:
   # Manual trigger: open the Actions tab -> "Kick Highlight Clipper" ->
   # "Run workflow". This is the intended way to run it (e.g. each morning).
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      vod_url:
+        description: "Optional: clip ONE specific VOD URL (bypasses the latest-VOD lookup AND the length cap). Leave blank for normal operation."
+        required: false
+        default: ""
 
   # To make it run automatically on a timer instead, uncomment this. Cron is
   # UTC. 06:00 Europe/Skopje is 04:00 UTC in summer (UTC+2) / 05:00 in winter.
@@ -48,6 +53,7 @@ jobs:
           OUTPUT_BASE: ${{ github.workspace }}/clips
           STATE_FILE: ${{ github.workspace }}/state.json
           LOG_FILE: ${{ github.workspace }}/run.log
+          VOD_URL_OVERRIDE: ${{ github.event.inputs.vod_url }}
         run: |
           # Background memory monitor to diagnose any OOM-style runner kills
           # that never surface as a Python exception. Logs every 5s.

@@ -99,6 +99,11 @@ def load_streamers() -> list[dict]:
     file_defaults = {**DEFAULTS, **(data.get("defaults") or {})}
     streamers = data.get("streamers")
 
+    # A global VOD_URL_OVERRIDE (env or workflow input) forces processing of
+    # one specific VOD, bypassing the "latest VOD" lookup and the length cap.
+    # Handy for testing or manually clipping a chosen stream.
+    env_vod_override = os.getenv("VOD_URL_OVERRIDE", "").strip()
+
     if not streamers:
         # Back-compat: single streamer from env.
         channel = os.getenv("KICK_CHANNEL", "").strip()
@@ -119,8 +124,11 @@ def load_streamers() -> list[dict]:
         merged["frame_overlay_path"] = _resolve_path(merged.get("frame_overlay_path", ""))
         if merged.get("tiktok_token_file"):
             merged["tiktok_token_file"] = _resolve_path(merged["tiktok_token_file"])
-        # Optional manual VOD override, per streamer, same idea as before.
-        merged["vod_url_override"] = str(merged.get("vod_url_override", "")).strip()
+        # Optional manual VOD override: per-streamer value wins, else the
+        # global env/workflow override applies to all streamers.
+        merged["vod_url_override"] = str(
+            merged.get("vod_url_override", "") or env_vod_override
+        ).strip()
         resolved.append(merged)
 
     if not resolved:

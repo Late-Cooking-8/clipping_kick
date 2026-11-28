@@ -119,7 +119,21 @@ def get_latest_vod(channel: str, vod_url_override: str) -> dict | None:
     """
     if vod_url_override:
         vod_id = vod_url_override.rstrip("/").split("/")[-1]
-        return {"id": vod_id, "url": vod_url_override, "hls_url": None, "entry": {}}
+        hls_url = None
+        # Best-effort: find this VOD in the channel's list to recover its HLS
+        # source so clips can still use the high-quality fetch path.
+        try:
+            resp = requests.get(
+                f"https://kick.com/api/v2/channels/{channel}/videos",
+                headers={"User-Agent": "Mozilla/5.0"}, timeout=20,
+            )
+            for v in resp.json():
+                if (v.get("video") or {}).get("uuid") == vod_id:
+                    hls_url = v.get("source")
+                    break
+        except Exception:
+            pass
+        return {"id": vod_id, "url": vod_url_override, "hls_url": hls_url, "entry": {}}
 
     api_url = f"https://kick.com/api/v2/channels/{channel}/videos"
     resp = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
@@ -267,8 +281,9 @@ def process_streamer(s: dict, state: dict) -> None:
         return
 
     cap = int(s["max_stream_minutes"])
+    is_override = bool(s.get("vod_url_override"))
     dur_min = get_vod_duration_minutes(vod)
-    if dur_min is not None:
+    if dur_min is not None and not is_override:
         log(f"[{channel}] VOD {vod['id']} ~{dur_min:.0f} min (cap {cap}).")
         if dur_min > cap:
             log(f"[{channel}] Over the {cap}-min cap — skipping this VOD and "
