@@ -63,6 +63,11 @@ def log(msg: str) -> None:
 #   {"ritkomdfk": {"last_vod_id": "..."}, "other": {...}}
 
 def pull_state_from_drive() -> None:
+    # When Drive is disabled (RCLONE_REMOTE empty), state is persisted another
+    # way (e.g. committed back to the repo by the CI workflow) and the local
+    # state.json from checkout is already the source of truth.
+    if not RCLONE_REMOTE:
+        return
     try:
         subprocess.run(
             ["rclone", "copyto", f"{RCLONE_REMOTE}/state.json", str(STATE_FILE)],
@@ -73,6 +78,8 @@ def pull_state_from_drive() -> None:
 
 
 def push_state_to_drive() -> None:
+    if not RCLONE_REMOTE:
+        return
     try:
         subprocess.run(
             ["rclone", "copyto", str(STATE_FILE), f"{RCLONE_REMOTE}/state.json"],
@@ -361,22 +368,29 @@ def process_streamer(s: dict, state: dict) -> None:
         log(f"[{channel}] All cuts failed — not uploading, not marking done.")
         return
 
-    log(f"[{channel}] Uploading {made} clip(s) to Drive...")
-    try:
-        subprocess.run(
-            ["rclone", "copy", str(out_dir), f"{RCLONE_REMOTE}/{channel}/{date_str}"],
-            check=True, capture_output=True,
-        )
-    except subprocess.CalledProcessError as e:
-        log(f"[{channel}] ERROR uploading to Drive: {e} — not marking done.")
-        return
+    if RCLONE_REMOTE:
+        log(f"[{channel}] Uploading {made} clip(s) to Drive...")
+        try:
+            subprocess.run(
+                ["rclone", "copy", str(out_dir), f"{RCLONE_REMOTE}/{channel}/{date_str}"],
+                check=True, capture_output=True,
+            )
+        except subprocess.CalledProcessError as e:
+            log(f"[{channel}] ERROR uploading to Drive: {e} — not marking done.")
+            return
+        dest = "Drive"
+    else:
+        # No Drive: clips stay on disk for the CI workflow to attach as
+        # downloadable artifacts.
+        log(f"[{channel}] {made} clip(s) ready in {out_dir} (Drive disabled).")
+        dest = str(out_dir)
 
     pushed = _upload_drafts(s, tiktok_clips, channel)
     if pushed:
         log(f"[{channel}] Pushed {pushed} clip(s) to TikTok drafts.")
 
     st["last_vod_id"] = vod["id"]
-    log(f"[{channel}] Done — {made} clip(s) in Drive, {pushed} to TikTok drafts.")
+    log(f"[{channel}] Done — {made} clip(s) ({dest}), {pushed} to TikTok drafts.")
 
 
 def main() -> None:

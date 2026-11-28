@@ -1,22 +1,20 @@
 name: Kick Highlight Clipper
 
 on:
-  # NOTE: the daily `schedule:` trigger was REMOVED on purpose. This project
-  # now runs on a VPS via cron (see README.md / deploy.sh / SETUP.md), which
-  # avoids GitHub Actions billing limits — the thing that was making every
-  # scheduled run fail with "the job was not started because recent account
-  # payments have failed or your spending limit needs to be increased."
-  #
-  # This workflow is kept ONLY as a manual fallback you can trigger by hand
-  # from the Actions tab. To go back to GitHub-hosted daily runs, (1) fix the
-  # repo's Actions billing OR make the repo public for free minutes, then
-  # (2) re-add a `schedule:` block here, e.g.:
-  #     schedule:
-  #       - cron: '0 4 * * *'   # 06:00 Europe/Skopje in summer (UTC+2)
-  workflow_dispatch: {}   # trigger manually from the Actions tab
+  # Manual trigger: open the Actions tab -> "Kick Highlight Clipper" ->
+  # "Run workflow". This is the intended way to run it (e.g. each morning).
+  workflow_dispatch: {}
 
+  # To make it run automatically on a timer instead, uncomment this. Cron is
+  # UTC. 06:00 Europe/Skopje is 04:00 UTC in summer (UTC+2) / 05:00 in winter.
+  # schedule:
+  #   - cron: '0 5 * * *'
+
+# contents: write lets the run commit the updated state.json back to the repo
+# so "which VOD did I already clip" survives between runs (the runner's disk
+# is wiped each time). No Google Drive / external storage needed.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   clip:
@@ -35,43 +33,24 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Install rclone
-        run: curl https://rclone.org/install.sh | sudo bash
-
-      - name: Write rclone config from secret
-        run: |
-          mkdir -p ~/.config/rclone
-          cat > ~/.config/rclone/rclone.conf <<'EOF'
-          ${{ secrets.RCLONE_CONF }}
-          EOF
-      - name: Cache faster-whisper tiny model
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: faster-whisper-tiny-v1
-
       - name: Show runner specs
         run: |
-          echo "--- nproc ---"
-          nproc
-          echo "--- free -h ---"
-          free -h
-          echo "--- df -h ---"
-          df -h /home/runner
+          echo "--- nproc ---"; nproc
+          echo "--- free -h ---"; free -h
+          echo "--- df -h ---"; df -h /home/runner
 
       - name: Run clipper
         env:
-          RCLONE_REMOTE: gdrive:KickClips
-          NUM_CLIPS: '10'
-          CLIP_SECONDS: '40'
+          # RCLONE_REMOTE intentionally UNSET -> Drive disabled. Clips stay on
+          # disk and are attached as downloadable artifacts below; state.json
+          # is committed back to the repo in the next step.
           WORK_DIR: ${{ github.workspace }}/work
           OUTPUT_BASE: ${{ github.workspace }}/clips
           STATE_FILE: ${{ github.workspace }}/state.json
           LOG_FILE: ${{ github.workspace }}/run.log
         run: |
-          # Background memory/disk monitor so we can diagnose OOM-style
-          # runner kills ("lost communication with the server") that never
-          # surface as a catchable Python exception. Logs every 5s.
+          # Background memory monitor to diagnose any OOM-style runner kills
+          # that never surface as a Python exception. Logs every 5s.
           (
             while true; do
               echo "--- $(date -u +%H:%M:%S) ---"
@@ -81,24 +60,48 @@ jobs:
           ) > ${{ github.workspace }}/memory-monitor.log 2>&1 &
           MONITOR_PID=$!
 
+          set +e
           python3 main.py
           EXIT_CODE=$?
-
           kill $MONITOR_PID 2>/dev/null || true
           exit $EXIT_CODE
 
-      - name: Upload run log (for debugging, even on failure)
+      - name: Upload clips (download these from this run's page)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clips
+          path: ${{ github.workspace }}/clips
+          # Short retention keeps artifact storage well under the free 500MB
+          # limit (so we never hit a storage wall). Download clips the day you
+          # run; they expire after this many days.
+          retention-days: 2
+          if-no-files-found: ignore
+
+      - name: Save state.json back to the repo
+        if: always()
+        run: |
+          if [ ! -f state.json ]; then
+            echo "No state.json produced (nothing new / early exit) — nothing to commit."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f state.json
+          if git diff --cached --quiet; then
+            echo "state.json unchanged — nothing to commit."
+          else
+            git commit -m "Update clip state [skip ci]"
+            git push
+          fi
+
+      - name: Upload run log (debugging, even on failure)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: run-log
-          path: ${{ github.workspace }}/run.log
+          path: |
+            ${{ github.workspace }}/run.log
+            ${{ github.workspace }}/memory-monitor.log
           retention-days: 7
-
-      - name: Upload memory monitor log (for debugging, even on failure)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: memory-monitor-log
-          path: ${{ github.workspace }}/memory-monitor.log
-          retention-days: 7
+          if-no-files-found: ignore

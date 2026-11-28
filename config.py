@@ -35,7 +35,12 @@ WORK_DIR = Path(os.getenv("WORK_DIR", str(ROOT / "work")))
 OUTPUT_BASE = Path(os.getenv("OUTPUT_BASE", str(ROOT / "clips")))
 STATE_FILE = Path(os.getenv("STATE_FILE", str(ROOT / "state.json")))
 LOG_FILE = Path(os.getenv("LOG_FILE", str(ROOT / "run.log")))
-RCLONE_REMOTE = os.getenv("RCLONE_REMOTE", "gdrive:KickClips")
+# rclone remote:path for Google Drive upload. EMPTY = Drive disabled: clips
+# stay local (e.g. for GitHub Actions to attach them as downloadable
+# artifacts) and state.json is persisted some other way (committed back to
+# the repo in the Actions workflow). Set it (in .env / streamers env) to turn
+# Drive back on for a VPS/local run.
+RCLONE_REMOTE = os.getenv("RCLONE_REMOTE", "")
 
 # TikTok app credentials (optional — if unset, TikTok upload is skipped and
 # clips just go to Drive as before). Values live in .env, never in code.
