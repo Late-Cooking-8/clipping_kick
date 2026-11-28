@@ -92,7 +92,7 @@ jobs:
             echo "state.json unchanged — nothing to commit."
           else
             git commit -m "Update clip state [skip ci]"
-            git push
+            git push || echo "::warning::Could not push state.json. Set Settings > Actions > General > Workflow permissions to 'Read and write'."
           fi
 
       - name: Upload run log (debugging, even on failure)
