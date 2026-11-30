@@ -5,7 +5,7 @@ For each enabled streamer in streamers.json:
   1. Check if the channel has a new (finished) VOD since last run.
   2. Skip it if it's longer than max_stream_minutes (default 180) so 24-48h
      marathons never blow up a run.
-  3. Download it once (yt-dlp), capped at max_height.
+  3. Pull just the audio for analysis straight from the HLS source (ffmpeg).
   4. Score the audio (energy + transients + dynamics) for highlight moments,
      plus a laughter pass.
   5. Snap each clip's start/end to speech pauses (no more half-word cuts),
@@ -34,18 +34,12 @@ from config import (
     RCLONE_REMOTE,
     STATE_FILE,
     WORK_DIR,
-    YTDLP_IMPERSONATE,
 )
-
-
-def _impersonate_args() -> list[str]:
-    """yt-dlp flags to impersonate a browser (required by Kick). Empty if off."""
-    return ["--impersonate", YTDLP_IMPERSONATE] if YTDLP_IMPERSONATE else []
 from highlights import find_highlight_windows
-from hls_fetch import fetch_high_quality_window
+from hls_fetch import fetch_high_quality_window, get_variant_url
 from laughter_detect import find_laughter_windows
 from speech import snap_window
-from video import cut_and_reframe_clip, extract_audio
+from video import cut_and_reframe_clip
 
 try:  # TikTok is optional — missing deps/creds must not break the clipper.
     from tiktok_upload import TikTokError, upload_to_inbox
@@ -169,8 +163,9 @@ def get_vod_duration_minutes(vod: dict) -> float | None:
     """
     Best-effort VOD length in minutes, used to enforce max_stream_minutes
     BEFORE downloading. Tries the Kick API payload first (various shapes,
-    usually milliseconds), then falls back to a cheap yt-dlp metadata probe.
-    Returns None if it genuinely can't tell (then we don't skip).
+    usually milliseconds). Returns None if it genuinely can't tell — and
+    since analysis is now audio-only (cheap even for very long streams), an
+    unknown duration just means we proceed rather than skip.
     """
     entry = vod.get("entry") or {}
     for raw in (
@@ -182,61 +177,59 @@ def get_vod_duration_minutes(vod: dict) -> float | None:
             # Heuristic: big numbers are milliseconds, smaller are seconds.
             seconds = raw / 1000.0 if raw > 36000 else float(raw)
             return seconds / 60.0
-
-    try:
-        out = subprocess.run(
-            ["yt-dlp", *_impersonate_args(), "--no-warnings", "--skip-download",
-             "--print", "duration", vod["url"]],
-            check=True, capture_output=True, text=True, timeout=120,
-        )
-        secs = float(out.stdout.strip().splitlines()[-1])
-        return secs / 60.0
-    except Exception:
-        return None
+    return None
 
 
-def download_full_vod(vod_url: str, dest_path: Path, max_height: int) -> None:
+def extract_audio_from_hls(
+    hls_url: str, dest_wav: Path, analysis_height: int = 200
+) -> None:
+    """
+    Pull ONLY the audio for the whole VOD from a small (low-res) HLS variant
+    and write it as mono 22050 Hz wav for analysis. No full-video download, so
+    this stays cheap even for very long streams, and it doesn't depend on
+    yt-dlp's Kick extractor (which Kick periodically breaks). ffmpeg reads the
+    HLS playlist directly.
+    """
+    variant_url = get_variant_url(hls_url, analysis_height)
     cmd = [
-        "yt-dlp",
-        *_impersonate_args(),
-        "-f", f"bv*[height<={max_height}]+ba/best[height<={max_height}]",
-        "-o", str(dest_path),
-        vod_url,
+        "ffmpeg", "-y", "-nostdin",
+        "-i", variant_url,
+        "-vn", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
+        str(dest_wav),
     ]
-    log(f"Downloading VOD (capped at {max_height}p): {vod_url}")
-    subprocess.run(cmd, check=True)
+    log(f"Extracting audio from HLS (<= {analysis_height}p variant)")
+    subprocess.run(cmd, check=True, capture_output=True)
 
 
 # ------------------------------------------------------------------ clips ----
 
 def _produce_clip(
-    vod: dict, start: float, duration: float, raw_path: Path,
+    vod: dict, start: float, duration: float,
     clip_path: Path, overlay: str, label: str,
 ) -> bool:
-    """HQ HLS fetch first, fall back to the capped local copy. True if made."""
-    hq_concat = WORK_DIR / f"hq_{clip_path.stem}.ts"
-    try:
-        if not vod.get("hls_url"):
-            raise RuntimeError("no hls_url available")
-        trim_offset = fetch_high_quality_window(
-            vod["hls_url"], start, int(round(duration)), hq_concat
-        )
-        cut_and_reframe_clip(
-            hq_concat, trim_offset, duration, clip_path, overlay_path=overlay or None
-        )
-        return True
-    except Exception as e:
-        log(f"WARNING: HQ fetch failed for {label} ({e}) — falling back to local copy")
+    """Fetch the clip window from HLS and reframe it. Tries the highest
+    quality first, then a lighter 480p variant as fallback. True if made."""
+    hls_url = vod.get("hls_url")
+    if not hls_url:
+        log(f"WARNING: no HLS source for {label} — cannot cut clip")
+        return False
+    for height in (None, 480):  # highest quality, then a lighter fallback
+        hq_concat = WORK_DIR / f"hq_{clip_path.stem}.ts"
         try:
+            trim_offset = fetch_high_quality_window(
+                hls_url, start, int(round(duration)), hq_concat, max_height=height
+            )
             cut_and_reframe_clip(
-                raw_path, start, duration, clip_path, overlay_path=overlay or None
+                hq_concat, trim_offset, duration, clip_path,
+                overlay_path=overlay or None,
             )
             return True
-        except subprocess.CalledProcessError as e2:
-            log(f"WARNING: fallback cut also failed for {label}: {e2}")
-            return False
-    finally:
-        hq_concat.unlink(missing_ok=True)
+        except Exception as e:
+            log(f"WARNING: clip fetch/cut failed for {label} "
+                f"(variant height={height}): {e}")
+        finally:
+            hq_concat.unlink(missing_ok=True)
+    return False
 
 
 def _upload_drafts(s: dict, clips: list[Path], label_prefix: str) -> int:
@@ -291,31 +284,30 @@ def process_streamer(s: dict, state: dict) -> bool:
 
     cap = int(s["max_stream_minutes"])
     is_override = bool(s.get("vod_url_override"))
-    dur_min = get_vod_duration_minutes(vod)
-    if dur_min is not None and not is_override:
-        log(f"[{channel}] VOD {vod['id']} ~{dur_min:.0f} min (cap {cap}).")
-        if dur_min > cap:
-            log(f"[{channel}] Over the {cap}-min cap — skipping this VOD and "
-                f"marking it done (won't re-check daily).")
-            st["last_vod_id"] = vod["id"]
-            return False
+    if not is_override:
+        dur_min = get_vod_duration_minutes(vod)
+        if dur_min is not None:
+            log(f"[{channel}] VOD {vod['id']} ~{dur_min:.0f} min (cap {cap}).")
+            if dur_min > cap:
+                log(f"[{channel}] Over the {cap}-min cap — skipping this VOD and "
+                    f"marking it done (won't re-check daily).")
+                st["last_vod_id"] = vod["id"]
+                return False
 
     log(f"[{channel}] New VOD: {vod['id']}")
     clip_seconds = int(s["clip_seconds"])
     overlay = s.get("frame_overlay_path", "")
     language = s.get("language", "mk")
 
-    raw_path = WORK_DIR / f"{channel}_{vod['id']}.mp4"
+    if not vod.get("hls_url"):
+        log(f"[{channel}] No HLS source for VOD {vod['id']} — cannot process.")
+        return True
+
     audio_path = WORK_DIR / f"{channel}_{vod['id']}.wav"
     try:
-        download_full_vod(vod["url"], raw_path, int(s["max_height"]))
-        if raw_path.exists():
-            size_gb = raw_path.stat().st_size / (1024 ** 3)
-            log(f"[{channel}] Downloaded {size_gb:.2f} GB")
-        extract_audio(raw_path, audio_path)
+        extract_audio_from_hls(vod["hls_url"], audio_path)
     except subprocess.CalledProcessError as e:
-        log(f"[{channel}] ERROR preparing media: {e}")
-        raw_path.unlink(missing_ok=True)
+        log(f"[{channel}] ERROR extracting audio: {e}")
         audio_path.unlink(missing_ok=True)
         return True
 
@@ -326,7 +318,6 @@ def process_streamer(s: dict, state: dict) -> bool:
     )
     if not scored:
         log(f"[{channel}] No highlights found — skipping.")
-        raw_path.unlink(missing_ok=True)
         audio_path.unlink(missing_ok=True)
         return False
 
@@ -370,7 +361,7 @@ def process_streamer(s: dict, state: dict) -> bool:
                 )
             except Exception as e:
                 log(f"[{channel}] snap failed for {label} ({e}) — using raw cut")
-        if _produce_clip(vod, use_start, use_dur, raw_path, clip_path, overlay, label):
+        if _produce_clip(vod, use_start, use_dur, clip_path, overlay, label):
             made += 1
             if allow_tiktok:
                 tiktok_clips.append(clip_path)
@@ -386,7 +377,6 @@ def process_streamer(s: dict, state: dict) -> bool:
         _emit(start, clip_path, f"laughter clip {i}", allow_tiktok=False)
 
     audio_path.unlink(missing_ok=True)
-    raw_path.unlink(missing_ok=True)
 
     if made == 0:
         log(f"[{channel}] All cuts failed — not uploading, not marking done.")

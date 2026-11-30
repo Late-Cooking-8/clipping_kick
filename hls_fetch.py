@@ -32,21 +32,35 @@ import m3u8
 import requests
 
 
-def get_highest_quality_variant_url(master_url: str) -> str:
-    """Parses the master playlist and returns the absolute URL of the
-    highest-resolution variant's media playlist. Falls back to the
-    master URL itself if it isn't actually a master playlist (i.e. has
-    no nested variants) — some sources hand back a media playlist directly."""
+def _variant_height(p) -> int:
+    res = p.stream_info.resolution if p.stream_info else None
+    return res[1] if res else 0
+
+
+def get_variant_url(master_url: str, max_height: int | None = None) -> str:
+    """Absolute URL of a variant's media playlist from the master.
+
+    max_height=None -> the highest-resolution variant (for output clips).
+    max_height=N    -> the highest variant with height <= N (e.g. 480 for a
+                       fallback, or ~200 to grab the smallest for cheap audio
+                       analysis). Falls back to the lowest variant if none
+                       qualify. Returns master_url unchanged if it isn't a
+                       master playlist (some sources hand back a media list).
+    """
     playlist = m3u8.load(master_url)
     if not playlist.playlists:
         return master_url
+    variants = sorted(playlist.playlists, key=_variant_height)  # ascending
+    if max_height is None:
+        return variants[-1].absolute_uri
+    eligible = [p for p in variants if _variant_height(p) <= max_height]
+    chosen = eligible[-1] if eligible else variants[0]
+    return chosen.absolute_uri
 
-    def _height(p) -> int:
-        res = p.stream_info.resolution if p.stream_info else None
-        return res[1] if res else 0
 
-    best = max(playlist.playlists, key=_height)
-    return best.absolute_uri
+def get_highest_quality_variant_url(master_url: str) -> str:
+    """Back-compat alias: the highest-resolution variant's media playlist."""
+    return get_variant_url(master_url, None)
 
 
 def fetch_high_quality_window(
@@ -54,16 +68,18 @@ def fetch_high_quality_window(
     start_seconds: float,
     duration_seconds: int,
     concat_out_path: Path,
+    max_height: int | None = None,
 ) -> float:
     """
     Downloads only the HLS segments overlapping [start, start+duration]
-    from the highest-quality variant, concatenates them (raw .ts, no
+    from the chosen variant (highest by default; pass max_height to cap it,
+    e.g. 480 for a lighter fallback), concatenates them (raw .ts, no
     re-encoding) into concat_out_path, and returns the trim OFFSET in
     seconds into that concatenated file where the requested window
     actually begins (segment boundaries rarely land exactly on the
     requested start time). Pass that offset to cut_and_reframe_clip.
     """
-    variant_url = get_highest_quality_variant_url(master_url)
+    variant_url = get_variant_url(master_url, max_height)
     media = m3u8.load(variant_url)
 
     end_seconds = start_seconds + duration_seconds
