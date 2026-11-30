@@ -278,12 +278,13 @@ def process_streamer(s: dict, state: dict) -> bool:
     if vod is None:
         log(f"[{channel}] No finished VOD found (maybe didn't stream).")
         return False
-    if vod["id"] == st.get("last_vod_id"):
-        log(f"[{channel}] VOD {vod['id']} already processed. Nothing new.")
-        return False
 
     cap = int(s["max_stream_minutes"])
     is_override = bool(s.get("vod_url_override"))
+    # A manual VOD override always (re)processes and never touches state.
+    if not is_override and vod["id"] == st.get("last_vod_id"):
+        log(f"[{channel}] VOD {vod['id']} already processed. Nothing new.")
+        return False
     if not is_override:
         dur_min = get_vod_duration_minutes(vod)
         if dur_min is not None:
@@ -403,7 +404,8 @@ def process_streamer(s: dict, state: dict) -> bool:
     if pushed:
         log(f"[{channel}] Pushed {pushed} clip(s) to TikTok drafts.")
 
-    st["last_vod_id"] = vod["id"]
+    if not is_override:
+        st["last_vod_id"] = vod["id"]
     log(f"[{channel}] Done — {made} clip(s) ({dest}), {pushed} to TikTok drafts.")
     return False
 

@@ -25,7 +25,7 @@ def extract_audio(video_path: Path, audio_path: Path) -> None:
 # Nothing is stretched or cropped out of the foreground.
 _BG = (
     "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-    "crop=1080:1920,boxblur=28:3,eq=brightness=-0.14:saturation=1.1[bg]"
+    "crop=1080:1920,boxblur=22:2,eq=brightness=0.02:saturation=1.1[bg]"
 )
 _FG = "[0:v]scale=1040:-2[fg]"
 _COMPOSE = "[bg][fg]overlay=(W-w)/2:(H-h)*0.40[framed]"
