@@ -42,6 +42,11 @@ LOG_FILE = Path(os.getenv("LOG_FILE", str(ROOT / "run.log")))
 # Drive back on for a VPS/local run.
 RCLONE_REMOTE = os.getenv("RCLONE_REMOTE", "")
 
+# Kick now requires yt-dlp to impersonate a real browser (TLS fingerprint) to
+# download VODs — this needs the curl_cffi package (in requirements.txt). Set
+# to a yt-dlp impersonate target ("chrome", "safari", ...) or empty to disable.
+YTDLP_IMPERSONATE = os.getenv("YTDLP_IMPERSONATE", "chrome")
+
 # TikTok app credentials (optional — if unset, TikTok upload is skipped and
 # clips just go to Drive as before). Values live in .env, never in code.
 TIKTOK_CLIENT_KEY = os.getenv("TIKTOK_CLIENT_KEY", "").strip()

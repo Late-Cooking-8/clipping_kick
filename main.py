@@ -34,7 +34,13 @@ from config import (
     RCLONE_REMOTE,
     STATE_FILE,
     WORK_DIR,
+    YTDLP_IMPERSONATE,
 )
+
+
+def _impersonate_args() -> list[str]:
+    """yt-dlp flags to impersonate a browser (required by Kick). Empty if off."""
+    return ["--impersonate", YTDLP_IMPERSONATE] if YTDLP_IMPERSONATE else []
 from highlights import find_highlight_windows
 from hls_fetch import fetch_high_quality_window
 from laughter_detect import find_laughter_windows
@@ -179,8 +185,8 @@ def get_vod_duration_minutes(vod: dict) -> float | None:
 
     try:
         out = subprocess.run(
-            ["yt-dlp", "--no-warnings", "--skip-download", "--print", "duration",
-             vod["url"]],
+            ["yt-dlp", *_impersonate_args(), "--no-warnings", "--skip-download",
+             "--print", "duration", vod["url"]],
             check=True, capture_output=True, text=True, timeout=120,
         )
         secs = float(out.stdout.strip().splitlines()[-1])
@@ -192,6 +198,7 @@ def get_vod_duration_minutes(vod: dict) -> float | None:
 def download_full_vod(vod_url: str, dest_path: Path, max_height: int) -> None:
     cmd = [
         "yt-dlp",
+        *_impersonate_args(),
         "-f", f"bv*[height<={max_height}]+ba/best[height<={max_height}]",
         "-o", str(dest_path),
         vod_url,
@@ -262,7 +269,9 @@ def _upload_drafts(s: dict, clips: list[Path], label_prefix: str) -> int:
     return pushed
 
 
-def process_streamer(s: dict, state: dict) -> None:
+def process_streamer(s: dict, state: dict) -> bool:
+    """Returns True if this streamer hit a real ERROR (so the run can exit
+    non-zero / show red). 'No new VOD' and 'over the cap' are NOT errors."""
     channel = s["channel"]
     st = state.setdefault(channel, {"last_vod_id": None})
     log(f"=== Streamer: {channel} ===")
@@ -271,14 +280,14 @@ def process_streamer(s: dict, state: dict) -> None:
         vod = get_latest_vod(channel, s.get("vod_url_override", ""))
     except Exception as e:
         log(f"[{channel}] VOD lookup failed: {e}")
-        return
+        return True
 
     if vod is None:
         log(f"[{channel}] No finished VOD found (maybe didn't stream).")
-        return
+        return False
     if vod["id"] == st.get("last_vod_id"):
         log(f"[{channel}] VOD {vod['id']} already processed. Nothing new.")
-        return
+        return False
 
     cap = int(s["max_stream_minutes"])
     is_override = bool(s.get("vod_url_override"))
@@ -289,7 +298,7 @@ def process_streamer(s: dict, state: dict) -> None:
             log(f"[{channel}] Over the {cap}-min cap — skipping this VOD and "
                 f"marking it done (won't re-check daily).")
             st["last_vod_id"] = vod["id"]
-            return
+            return False
 
     log(f"[{channel}] New VOD: {vod['id']}")
     clip_seconds = int(s["clip_seconds"])
@@ -308,7 +317,7 @@ def process_streamer(s: dict, state: dict) -> None:
         log(f"[{channel}] ERROR preparing media: {e}")
         raw_path.unlink(missing_ok=True)
         audio_path.unlink(missing_ok=True)
-        return
+        return True
 
     log(f"[{channel}] Scoring audio for highlights...")
     scored = find_highlight_windows(
@@ -319,7 +328,7 @@ def process_streamer(s: dict, state: dict) -> None:
         log(f"[{channel}] No highlights found — skipping.")
         raw_path.unlink(missing_ok=True)
         audio_path.unlink(missing_ok=True)
-        return
+        return False
 
     # Rank order (for which clips go to TikTok) vs time order (for filenames).
     ranked_starts = [start for start, _ in scored]
@@ -381,7 +390,7 @@ def process_streamer(s: dict, state: dict) -> None:
 
     if made == 0:
         log(f"[{channel}] All cuts failed — not uploading, not marking done.")
-        return
+        return True
 
     if RCLONE_REMOTE:
         log(f"[{channel}] Uploading {made} clip(s) to Drive...")
@@ -392,7 +401,7 @@ def process_streamer(s: dict, state: dict) -> None:
             )
         except subprocess.CalledProcessError as e:
             log(f"[{channel}] ERROR uploading to Drive: {e} — not marking done.")
-            return
+            return True
         dest = "Drive"
     else:
         # No Drive: clips stay on disk for the CI workflow to attach as
@@ -406,6 +415,7 @@ def process_streamer(s: dict, state: dict) -> None:
 
     st["last_vod_id"] = vod["id"]
     log(f"[{channel}] Done — {made} clip(s) ({dest}), {pushed} to TikTok drafts.")
+    return False
 
 
 def main() -> None:
@@ -417,16 +427,22 @@ def main() -> None:
     pull_state_from_drive()
     state = load_state()
 
+    any_error = False
     for s in streamers:
         try:
-            process_streamer(s, state)
+            if process_streamer(s, state):
+                any_error = True
         except Exception as e:  # one streamer failing must not kill the rest
             log(f"[{s.get('channel','?')}] FATAL for this streamer: {e}")
+            any_error = True
         finally:
             save_state(state)
             push_state_to_drive()
 
     log("Run complete.")
+    if any_error:
+        # Make a genuine failure show red in CI instead of a false "success".
+        raise SystemExit("One or more streamers failed — see log above.")
 
 
 if __name__ == "__main__":
